@@ -18,7 +18,7 @@ import os
 VARIABLES DE FUNCIONAMIENTO
 """
 direccion_base_datos = Path("./aligned_QPSK_database")
-nombre_experimento = "qpsk_0.5%_0km_14p86SNR"
+nombre_experimento = "qpsk_0.5%_0km_14p86SNR_68axneurons_4latent"
 tipo_datos = "QPSK" #QPSK, 16QAM
 
 """
@@ -27,7 +27,7 @@ VARIABLES DE ENTRENAMIENTO
 folds_cross_validation = 10
 porcentaje_pool_entrenamiento_escenario = 0.005
 batch_size = 500 #aumentar segun memoria disponible
-learning_rate = 1e-3
+learning_rate = 1e-2
 
 """
 16QAM
@@ -48,6 +48,8 @@ VARIABLES DE PARAMETRIZACION
 """
 parametrization_trials = 100 #cantidad maxima de intentos
 parametrization_time = 129600 #tiempo limite
+latent_features = 4
+max_features = 68
 
 """
 CONSTANTES DE FUNCIONAMIENTO
@@ -285,19 +287,19 @@ def define_model(trial):
     encoder_layers = []
     encoder_sizes = []
     in_features = 2
-    out_features = 132
+    out_features = max_features
 
     # -EnCoDEr
     for i in range(n_layers):
-        out_features = trial.suggest_int(f"n_units_l{i}", 4, out_features, step=32)
+        out_features = trial.suggest_int(f"n_units_l{i}", 4, out_features, step=16)
         encoder_layers.append(nn.Linear(in_features, out_features))
         encoder_layers.append(nn.ReLU())
         encoder_sizes.append(out_features)
         in_features = out_features
 
     # -latSpace
-    if out_features > 16:
-        out_features = 16
+    if out_features > latent_features:
+        out_features = 4
     latent_dim = trial.suggest_int("latent_dim", 2, out_features)
     encoder_layers.append(nn.Linear(in_features, latent_dim))
 
@@ -505,7 +507,7 @@ for i in range(len(X_train)):
     lr=learning_rate
     )
 
-    EPOCHS = 50
+    EPOCHS = 60
     for epoch in range(EPOCHS):
 
         model.train()
@@ -655,7 +657,7 @@ print("creando datos")
 """
 CARGA DE DATOS
 """
-dataframe_ber = pd.DataFrame(columns=["dir", "subdir", "grid", "grid_equ"])
+dataframe_ber = pd.DataFrame(columns=["dir", "subdir", "grid", "grid_equ", "%EVM_ideal", "%EVM_recibidos", "%EVM_original"])
 for directory in sorted(direccion_base_datos.iterdir()):
     if directory.is_file() or (directory.name[-3:] != "GHz" and tipo_datos == "16QAM"):
         if directory.name == "single_ch":
@@ -799,6 +801,19 @@ for directory in sorted(direccion_base_datos.iterdir()):
         eq_symbols_is_list = np.array([z[0]+z[1]*1j for z in eq_symbols_is])
         Y_test_list = np.array([z[0]+z[1]*1j for z in Y])
 
+        acumulador_error_ideales_ecualizados = 0
+        acumulador_error_recibidos_ecualizados = 0
+        acumulador_error_ideales_recibidos = 0
+
+        for index in range(len(eq_symbols_is_list)):
+            acumulador_error_ideales_ecualizados += ((X_test_list[index].real-eq_symbols_is_list[index].real)**2)+((X_test_list[index].imag-eq_symbols_is_list[index].imag)**2)
+            acumulador_error_recibidos_ecualizados += ((Y_test_list[index].real-eq_symbols_is_list[index].real)**2)+((Y_test_list[index].imag-eq_symbols_is_list[index].imag)**2)
+            acumulador_error_ideales_recibidos += ((X_test_list[index].real-Y_test_list[index].real)**2)+((X_test_list[index].imag-Y_test_list[index].imag)**2)
+
+        acumulador_error_ideales_ecualizados = (np.sqrt(acumulador_error_ideales_ecualizados/len(eq_symbols_is_list)))/0.9998489
+        acumulador_error_recibidos_ecualizados = (np.sqrt(acumulador_error_recibidos_ecualizados/len(eq_symbols_is_list)))/0.9998489
+        acumulador_error_ideales_recibidos = (np.sqrt(acumulador_error_ideales_recibidos /len(eq_symbols_is_list)))/0.9998489
+
         if tipo_datos == "16QAM":
             b_ref = demodulate(X_test_list, QAM16_CONSTELLATION)
             b_rx  = demodulate(eq_symbols_is_list, QAM16_CONSTELLATION)
@@ -815,9 +830,9 @@ for directory in sorted(direccion_base_datos.iterdir()):
         ber_grid = np.mean(b_ref[:n] != b_rx_y[:n])
 
         if tipo_datos == "16QAM":
-            dataframe_ber.loc[len(dataframe_ber)] = [dir_name, subdir.name[subdir.name.find("consY")+len("consY"):-len(".csv")], ber_grid, ber_grid_equ]
+            dataframe_ber.loc[len(dataframe_ber)] = [dir_name, subdir.name[subdir.name.find("consY")+len("consY"):-len(".csv")], ber_grid, ber_grid_equ, acumulador_error_ideales_ecualizados, acumulador_error_recibidos_ecualizados, acumulador_error_ideales_recibidos]
         else:
-            dataframe_ber.loc[len(dataframe_ber)] = [dir_name, subdir.name[subdir.name.find("_snr")+len("_snr"):-len(".csv")], ber_grid, ber_grid_equ]
+            dataframe_ber.loc[len(dataframe_ber)] = [dir_name, subdir.name[subdir.name.find("_snr")+len("_snr"):-len(".csv")], ber_grid, ber_grid_equ, acumulador_error_ideales_ecualizados, acumulador_error_recibidos_ecualizados, acumulador_error_ideales_recibidos]
         dataframe_ber.to_csv(f"./resultados/datos/{nombre_experimento}.csv", index=False)
 
 """
@@ -840,22 +855,22 @@ fig.savefig(f"./resultados/imagenes/trainingloss/{nombre_experimento}.jpg")
 
 control = dataframe_ber.loc[0, "dir"]
 xvalues = []
-yber = []
-yber2 = []
-#ytree = []
-#ytree2 = []
-#ysvm = []
+# yber = []
+# yber2 = []
+ytree = []
+ytree2 = []
+ysvm = []
 #ysvm2 = []
 
 for i in range(len(dataframe_ber)):
     if dataframe_ber.loc[i,"dir"] != control:
         print(control)
         fig, ax = plt.subplots()
-        ax.plot(xvalues, yber, "lightgreen", label = "grid")
-        ax.plot(xvalues, yber2, "darkgreen", label = "equ+grid")
-        #ax.plot(xvalues, ytree, "pink", label = "tree")
-        #ax.plot(xvalues, ytree2, "red", label = "equ+tree")
-        #ax.plot(xvalues, ysvm, "blue", label = "svm")
+        # ax.plot(xvalues, yber, "green", label = "grid")
+        # ax.plot(xvalues, yber2, "yellow", label = "equ+grid")
+        ax.plot(xvalues, ytree, "blue", label = "%EVM ideal")
+        ax.plot(xvalues, ytree2, "red", label = "%EVM recibidos")
+        ax.plot(xvalues, ysvm, "pink", label = "%EVM original")
         #ax.plot(xvalues, ysvm2, "teal", label = "equ+svm")
 
         ax.grid()
@@ -872,33 +887,33 @@ for i in range(len(dataframe_ber)):
             fig.savefig(f"./resultados/imagenes/BERvsSNR/{nombre_experimento}/{control.strip()}.jpg")
         control = dataframe_ber.loc[i,"dir"]
         xvalues = []
-        yber = []
-        yber2 = []
-        #ytree = []
-        #ytree2 = []
-        #ysvm = []
+        # yber = []
+        # yber2 = []
+        ytree = []
+        ytree2 = []
+        ysvm = []
         #ysvm2 = []
 
     else:
         xvalues.append(dataframe_ber.loc[i,"subdir"][:dataframe_ber.loc[i,"subdir"].find("dB")])
-        yber.append(np.log10(dataframe_ber.loc[i,"grid"]))
-        yber2.append(np.log10(dataframe_ber.loc[i,"grid_equ"]))
-        #ytree.append(np.log10(dataframe_ber.loc[i,"tree"]))
-        #ytree2.append(np.log10(dataframe_ber.loc[i,"tree_equ"]))
-        #ysvm.append(np.log10(dataframe_ber.loc[i,"svm"]))
+        # yber.append(np.log10(dataframe_ber.loc[i,"grid"]))
+        # yber2.append(np.log10(dataframe_ber.loc[i,"grid_equ"]))
+        ytree.append(np.log10(dataframe_ber.loc[i,"%EVM_ideal"]))
+        ytree2.append(np.log10(dataframe_ber.loc[i,"%EVM_recibidos"]))
+        ysvm.append(np.log10(dataframe_ber.loc[i,"%EVM_original"]))
         #ysvm2.append(np.log10(dataframe_ber.loc[i,"svm_equ"]))
 
 fig, ax = plt.subplots()
-ax.plot(xvalues, yber, "lightgreen", label = "grid")
-ax.plot(xvalues, yber2, "darkgreen", label = "equ+grid")
-#ax.plot(xvalues, ytree, "pink", label = "tree")
-#ax.plot(xvalues, ytree2, "red", label = "equ+tree")
-#ax.plot(xvalues, ysvm, "blue", label = "svm")
+# ax.plot(xvalues, yber, "green", label = "grid")
+# ax.plot(xvalues, yber2, "yellow", label = "equ+grid")
+ax.plot(xvalues, ytree, "blue", label = "%EVM ideal")
+ax.plot(xvalues, ytree2, "red", label = "%EVM recibidos")
+ax.plot(xvalues, ysvm, "pink", label = "%EVM original")
 #ax.plot(xvalues, ysvm2, "teal", label = "equ+svm")
 
 ax.grid()
 ax.legend()
-ax.set_ylabel("log10(ber)")
+ax.set_ylabel("log10(%EVM)")
 ax.set_title(control)
 if tipo_datos == "16QAM":
     ax.set_xlabel("OSNR")
